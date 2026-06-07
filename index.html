@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>マンデルブロ/ジュリア集合エクスプローラ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif; }
+  canvas { background: #0b1020; display: block; width: 100%; height: auto; border-radius: 8px; cursor: crosshair; }
+  input[type="range"] { width: 100%; }
+  .num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen">
+<main class="max-w-6xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">マンデルブロ/ジュリア集合エクスプローラ</h1>
+    <p class="text-sm text-slate-600">z<sub>n+1</sub>=z<sub>n</sub><sup>2</sup>+c の escape time 法でリアルタイム描画。ドラッグでパン・ホイール/+- でズーム。</p>
+  </header>
+
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <section class="lg:col-span-2 bg-white p-3 rounded shadow">
+      <canvas id="cv" width="600" height="600" aria-label="フラクタル集合描画キャンバス" tabindex="0"></canvas>
+      <div class="flex flex-wrap gap-2 mt-3">
+        <button id="btnZoomIn" class="px-3 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700" aria-label="ズームイン">+ ズーム</button>
+        <button id="btnZoomOut" class="px-3 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700" aria-label="ズームアウト">- ズーム</button>
+        <button id="btnReset" class="px-3 py-2 bg-slate-200 rounded hover:bg-slate-300">表示リセット</button>
+        <button id="btnPng" class="px-3 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700">PNG 書出</button>
+      </div>
+      <div class="mt-2 text-xs text-slate-700 num">
+        中心: (<span id="cxLabel">-0.500</span>, <span id="cyLabel">0.000</span>) / 拡大: <span id="zoomLabel">1.0</span>×
+      </div>
+    </section>
+
+    <aside class="bg-white p-3 rounded shadow space-y-3 text-sm">
+      <div>
+        <label class="font-semibold" for="modeSel">モード</label>
+        <select id="modeSel" class="mt-1 w-full border rounded p-2" aria-label="モード切替">
+          <option value="mandel">マンデルブロ集合</option>
+          <option value="julia">ジュリア集合</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="font-semibold" for="iter">反復回数: <span id="iterV" class="num">200</span></label>
+        <input id="iter" type="range" min="10" max="1000" step="10" value="200" aria-label="反復回数" />
+      </div>
+
+      <div>
+        <label class="font-semibold" for="palette">色相モード</label>
+        <select id="palette" class="mt-1 w-full border rounded p-2" aria-label="色相モード">
+          <option value="rainbow">虹</option>
+          <option value="heat">熱</option>
+          <option value="mono">モノクロ</option>
+          <option value="sea">海</option>
+        </select>
+      </div>
+
+      <details id="juliaPanel" class="hidden"><summary class="font-semibold cursor-pointer">ジュリア c パラメータ</summary>
+        <div class="space-y-2 mt-2">
+          <label>c 実部: <span id="cReV" class="num">-0.70</span><input id="cRe" type="range" min="-2" max="2" step="0.001" value="-0.7" aria-label="c 実部" /></label>
+          <label>c 虚部: <span id="cImV" class="num">0.27</span><input id="cIm" type="range" min="-2" max="2" step="0.001" value="0.27" aria-label="c 虚部" /></label>
+          <div class="flex flex-wrap gap-1 text-xs">
+            <button data-cre="-0.7" data-cim="0.27015" class="jpreset px-2 py-1 bg-slate-200 rounded">Douady</button>
+            <button data-cre="-0.8" data-cim="0.156" class="jpreset px-2 py-1 bg-slate-200 rounded">Dragon</button>
+            <button data-cre="0.285" data-cim="0.01" class="jpreset px-2 py-1 bg-slate-200 rounded">Spiral</button>
+            <button data-cre="-0.4" data-cim="0.6" class="jpreset px-2 py-1 bg-slate-200 rounded">Dust</button>
+          </div>
+        </div>
+      </details>
+
+      <p class="text-xs text-slate-500">操作: ドラッグでパン / ホイールでズーム / +-ボタン / キャンバスフォーカス時 ArrowKeys でパン・Z でズームイン・X でズームアウト。</p>
+    </aside>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;
+const img = ctx.createImageData(W, H);
+
+let mode = "mandel";
+let centerX = -0.5, centerY = 0.0;
+let zoom = 1.0; // 1.0 means span = 3.5
+let iter = 200;
+let palette = "rainbow";
+let cRe = -0.7, cIm = 0.27015;
+let renderToken = 0;
+let dragging = false, dragStartX = 0, dragStartY = 0, dragStartCX = 0, dragStartCY = 0;
+
+function palColor(t) {
+  // t in [0,1)
+  if (palette === "rainbow") {
+    const h = (t * 360 + 200) % 360;
+    return hslToRgb(h, 0.8, 0.55);
+  }
+  if (palette === "heat") {
+    const r = Math.min(255, Math.floor(255 * Math.min(1, t * 2)));
+    const g = Math.min(255, Math.floor(255 * Math.max(0, t * 2 - 0.5)));
+    const b = Math.min(255, Math.floor(255 * Math.max(0, t * 2 - 1.5)));
+    return [r, g, b];
+  }
+  if (palette === "mono") {
+    const v = Math.floor(255 * t);
+    return [v, v, v];
+  }
+  // sea
+  const r = Math.floor(20 + 40 * t);
+  const g = Math.floor(60 + 150 * t);
+  const b = Math.floor(120 + 130 * Math.sqrt(t));
+  return [r, Math.min(255, g), Math.min(255, b)];
+}
+
+function hslToRgb(h, s, l) {
+  h /= 360;
+  let r, g, b;
+  if (s === 0) { r = g = b = l; }
+  else {
+    const hue2rgb = (p, q, t) => {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1/6) return p + (q - p) * 6 * t;
+      if (t < 1/2) return q;
+      if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+      return p;
+    };
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1/3);
+    g = hue2rgb(p, q, h);
+    b = hue2rgb(p, q, h - 1/3);
+  }
+  return [Math.floor(r * 255), Math.floor(g * 255), Math.floor(b * 255)];
+}
+
+function render() {
+  const token = ++renderToken;
+  const span = 3.5 / zoom;
+  const xMin = centerX - span / 2;
+  const yMin = centerY - span / 2;
+  const dx = span / W;
+  const dy = span / H;
+  const maxIter = iter;
+  const data = img.data;
+
+  // tile-row rendering with yields
+  const ROWS_PER_TICK = 30;
+  let y = 0;
+
+  function tick() {
+    if (token !== renderToken) return;
+    const yEnd = Math.min(H, y + ROWS_PER_TICK);
+    for (; y < yEnd; y++) {
+      const cy0 = yMin + y * dy;
+      for (let x = 0; x < W; x++) {
+        const cx0 = xMin + x * dx;
+        let zx, zy, ax, ay;
+        if (mode === "mandel") {
+          zx = 0; zy = 0;
+          ax = cx0; ay = cy0;
+        } else {
+          zx = cx0; zy = cy0;
+          ax = cRe; ay = cIm;
+        }
+        let i = 0;
+        let zx2 = zx * zx, zy2 = zy * zy;
+        while (zx2 + zy2 < 4 && i < maxIter) {
+          zy = 2 * zx * zy + ay;
+          zx = zx2 - zy2 + ax;
+          zx2 = zx * zx; zy2 = zy * zy;
+          i++;
+        }
+        const idx = (y * W + x) * 4;
+        if (i >= maxIter) {
+          data[idx] = 0; data[idx+1] = 0; data[idx+2] = 0;
+        } else {
+          // smooth coloring
+          const log_zn = Math.log(zx2 + zy2) / 2;
+          const nu = Math.log(log_zn / Math.log(2)) / Math.log(2);
+          const it = i + 1 - nu;
+          const t = (it / maxIter);
+          const [r,g,b] = palColor(t);
+          data[idx] = r; data[idx+1] = g; data[idx+2] = b;
+        }
+        data[idx+3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    if (y < H) {
+      requestAnimationFrame(tick);
+    }
+  }
+  requestAnimationFrame(tick);
+  updateInfo();
+}
+
+function updateInfo() {
+  document.getElementById("cxLabel").textContent = centerX.toFixed(4);
+  document.getElementById("cyLabel").textContent = centerY.toFixed(4);
+  document.getElementById("zoomLabel").textContent = zoom.toFixed(2);
+}
+
+function zoomAt(cx, cy, factor) {
+  // cx,cy in canvas pixels
+  const span = 3.5 / zoom;
+  const xMin = centerX - span / 2;
+  const yMin = centerY - span / 2;
+  const worldX = xMin + (cx / W) * span;
+  const worldY = yMin + (cy / H) * span;
+  zoom *= factor;
+  centerX = worldX + (centerX - worldX) / factor;
+  centerY = worldY + (centerY - worldY) / factor;
+  render();
+}
+
+document.getElementById("modeSel").addEventListener("change", (e) => {
+  mode = e.target.value;
+  document.getElementById("juliaPanel").classList.toggle("hidden", mode !== "julia");
+  if (mode === "julia") {
+    centerX = 0; centerY = 0; zoom = 1.0;
+  } else {
+    centerX = -0.5; centerY = 0; zoom = 1.0;
+  }
+  render();
+});
+document.getElementById("iter").addEventListener("input", (e) => {
+  iter = +e.target.value;
+  document.getElementById("iterV").textContent = iter;
+});
+document.getElementById("iter").addEventListener("change", () => render());
+document.getElementById("palette").addEventListener("change", (e) => {
+  palette = e.target.value;
+  render();
+});
+document.getElementById("cRe").addEventListener("input", (e) => {
+  cRe = +e.target.value;
+  document.getElementById("cReV").textContent = cRe.toFixed(2);
+});
+document.getElementById("cIm").addEventListener("input", (e) => {
+  cIm = +e.target.value;
+  document.getElementById("cImV").textContent = cIm.toFixed(2);
+});
+document.getElementById("cRe").addEventListener("change", () => { if (mode === "julia") render(); });
+document.getElementById("cIm").addEventListener("change", () => { if (mode === "julia") render(); });
+
+document.querySelectorAll(".jpreset").forEach(btn => {
+  btn.addEventListener("click", () => {
+    cRe = +btn.dataset.cre; cIm = +btn.dataset.cim;
+    document.getElementById("cRe").value = cRe;
+    document.getElementById("cIm").value = cIm;
+    document.getElementById("cReV").textContent = cRe.toFixed(2);
+    document.getElementById("cImV").textContent = cIm.toFixed(2);
+    if (mode === "julia") render();
+  });
+});
+
+document.getElementById("btnZoomIn").addEventListener("click", () => zoomAt(W/2, H/2, 1.6));
+document.getElementById("btnZoomOut").addEventListener("click", () => zoomAt(W/2, H/2, 1/1.6));
+document.getElementById("btnReset").addEventListener("click", () => {
+  if (mode === "mandel") { centerX = -0.5; centerY = 0; }
+  else { centerX = 0; centerY = 0; }
+  zoom = 1.0;
+  render();
+});
+document.getElementById("btnPng").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = "fractal.png";
+  a.href = cv.toDataURL("image/png");
+  a.click();
+});
+
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = cv.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (W / rect.width);
+  const sy = (e.clientY - rect.top) * (H / rect.height);
+  const factor = e.deltaY < 0 ? 1.25 : 1/1.25;
+  zoomAt(sx, sy, factor);
+}, { passive: false });
+
+cv.addEventListener("mousedown", (e) => {
+  dragging = true;
+  dragStartX = e.clientX;
+  dragStartY = e.clientY;
+  dragStartCX = centerX;
+  dragStartCY = centerY;
+});
+window.addEventListener("mouseup", () => { dragging = false; });
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  const rect = cv.getBoundingClientRect();
+  const dx = (e.clientX - dragStartX) * (W / rect.width);
+  const dy = (e.clientY - dragStartY) * (H / rect.height);
+  const span = 3.5 / zoom;
+  centerX = dragStartCX - dx / W * span;
+  centerY = dragStartCY - dy / H * span;
+  render();
+});
+
+cv.addEventListener("keydown", (e) => {
+  const span = 3.5 / zoom;
+  const step = span * 0.1;
+  let used = true;
+  if (e.key === "ArrowLeft") centerX -= step;
+  else if (e.key === "ArrowRight") centerX += step;
+  else if (e.key === "ArrowUp") centerY -= step;
+  else if (e.key === "ArrowDown") centerY += step;
+  else if (e.key === "z" || e.key === "Z") zoomAt(W/2, H/2, 1.4);
+  else if (e.key === "x" || e.key === "X") zoomAt(W/2, H/2, 1/1.4);
+  else used = false;
+  if (used) { e.preventDefault(); render(); }
+});
+
+render();
+</script>
+</body>
+</html>
